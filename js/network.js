@@ -65,7 +65,9 @@ export class RoomClient {
     this.profile = getOrCreateProfile();
     this.roomId = this._getInitialRoomId();
     this.peer = null;
-    this.role = 'connecting'; // 'host' | 'guest' | 'connecting' | 'offline'
+    this.role = 'connecting'; // 'host' | 'guest' | 'connecting' | 'offline' (网络层)
+    this.kpClientId = this.profile.clientId; // 业务层 KP（房主）ID，可自由转让不断连
+    this.tableLocked = false;
     this.connected = false;
     this.roster = [];
     this.roomHistory = [];
@@ -74,6 +76,10 @@ export class RoomClient {
     // Guest 端维护到房主的连接
     this.hostConn = null;
     this._connectSeq = 0;
+  }
+
+  get isKP() {
+    return this.kpClientId === this.profile.clientId;
   }
 
   _getInitialRoomId() {
@@ -130,12 +136,16 @@ export class RoomClient {
     peer.on('open', () => {
       if (seq !== this._connectSeq) return;
       this.role = 'host';
+      this.kpClientId = this.profile.clientId;
+      this.tableLocked = false;
       this.connected = true;
       this._rebuildHostRoster();
       this.handlers.onStatusChange?.(true, this.roomId, 'host');
       this.handlers.onWelcome?.({
         roomId: this.roomId,
         role: 'host',
+        kpClientId: this.kpClientId,
+        tableLocked: this.tableLocked,
         roster: this.roster,
         history: this.roomHistory,
       });
@@ -241,14 +251,16 @@ export class RoomClient {
         conn.send({
           type: 'welcome',
           roomId: this.roomId,
+          kpClientId: this.kpClientId,
+          tableLocked: this.tableLocked,
           roster: this.roster,
           history: this.roomHistory,
         });
 
         // 广播给其他成员并通知房主自己
-        this._broadcastFromHost({ type: 'roster', roster: this.roster }, peerId);
+        this._broadcastFromHost({ type: 'roster', roster: this.roster, kpClientId: this.kpClientId }, peerId);
         this._broadcastFromHost({ type: 'system', text: `${entry.name} 加入了房间` }, peerId);
-        this.handlers.onRoster?.(this.roster);
+        this.handlers.onRoster?.(this.roster, this.kpClientId);
         this.handlers.onSystem?.({ text: `${entry.name} 加入了房间` });
         return;
       }
@@ -260,8 +272,8 @@ export class RoomClient {
         sender.name = String(msg.name || sender.name).trim().slice(0, 20) || sender.name;
         if (/^#[0-9a-fA-F]{6}$/.test(msg.color)) sender.color = msg.color;
         this._rebuildHostRoster();
-        this._broadcastFromHost({ type: 'roster', roster: this.roster });
-        this.handlers.onRoster?.(this.roster);
+        this._broadcastFromHost({ type: 'roster', roster: this.roster, kpClientId: this.kpClientId });
+        this.handlers.onRoster?.(this.roster, this.kpClientId);
         return;
       }
 
@@ -284,28 +296,44 @@ export class RoomClient {
       }
 
       if (msg.type === 'roll_result' && msg.record) {
-        const record = {
+        const publicRecord = {
           ...msg.record,
           clientId: sender.clientId,
           playerName: sender.name,
           playerColor: sender.color,
         };
-        this.roomHistory.unshift(record);
+        const kpRecord = msg.kpRecord
+          ? {
+              ...msg.kpRecord,
+              clientId: sender.clientId,
+              playerName: sender.name,
+              playerColor: sender.color,
+              isSecret: true,
+              kpSpyView: true,
+            }
+          : null;
+
+        this.roomHistory.unshift(publicRecord);
         if (this.roomHistory.length > 30) this.roomHistory.pop();
 
-        this._broadcastFromHost({ type: 'roll_result', record }, peerId);
-        this.handlers.onRemoteRollResult?.(record);
+        // 若为玩家暗骰，仅向当前 KP 发送真实点数，其他玩家只收脱敏暗骰包
+        for (const [pid, target] of this.guestConns.entries()) {
+          if (pid === peerId || !target.conn?.open) continue;
+          const payloadRec = kpRecord && target.clientId === this.kpClientId ? kpRecord : publicRecord;
+          try { target.conn.send({ type: 'roll_result', record: payloadRec }); } catch {}
+        }
+
+        const localRec = kpRecord && this.profile.clientId === this.kpClientId ? kpRecord : publicRecord;
+        this.handlers.onRemoteRollResult?.(localRec);
         return;
       }
 
       if (msg.type === 'reveal_secret' && msg.record) {
         const record = {
           ...msg.record,
-          clientId: sender.clientId,
-          playerName: sender.name,
-          playerColor: sender.color,
           isSecret: false,
           wasSecret: true,
+          kpSpyView: false,
         };
         const idx = this.roomHistory.findIndex((h) => h.rollId && h.rollId === record.rollId);
         if (idx >= 0) this.roomHistory[idx] = record;
@@ -313,6 +341,35 @@ export class RoomClient {
 
         this._broadcastFromHost({ type: 'reveal_secret', record }, peerId);
         this.handlers.onSecretRevealed?.(record);
+        return;
+      }
+
+      // KP 专属指令转发（校验发送者必须是当前 KP）
+      if (sender.clientId === this.kpClientId) {
+        if (msg.type === 'transfer_kp' && msg.targetClientId) {
+          this._applyTransferKpOnHost(msg.targetClientId, sender.name);
+        } else if (msg.type === 'kp_prompt') {
+          const payload = {
+            type: 'kp_prompt',
+            title: String(msg.title || '检定').slice(0, 24),
+            expr: String(msg.expr || '1d20').slice(0, 40),
+            kpName: sender.name,
+          };
+          this._broadcastFromHost(payload, peerId);
+          this.handlers.onKpPrompt?.(payload);
+        } else if (msg.type === 'kp_lock') {
+          this.tableLocked = Boolean(msg.locked);
+          const payload = { type: 'kp_lock', locked: this.tableLocked, kpName: sender.name };
+          this._broadcastFromHost(payload, peerId);
+          this.handlers.onTableLockChange?.(payload);
+        } else if (msg.type === 'kp_clear_table') {
+          this._broadcastFromHost({ type: 'kp_clear_table', kpName: sender.name }, peerId);
+          this.handlers.onKpClearTable?.(sender.name);
+        } else if (msg.type === 'kp_clear_history') {
+          this.roomHistory = [];
+          this._broadcastFromHost({ type: 'kp_clear_history', kpName: sender.name }, peerId);
+          this.handlers.onKpClearHistory?.(sender.name);
+        }
       }
     });
 
@@ -320,10 +377,16 @@ export class RoomClient {
       const leaving = this.guestConns.get(peerId);
       if (!leaving) return;
       this.guestConns.delete(peerId);
+      // 若离开的是当前 KP，自动把 KP 移交回网络房主
+      if (leaving.clientId === this.kpClientId) {
+        this.kpClientId = this.profile.clientId;
+        this._broadcastFromHost({ type: 'system', text: `KP ${leaving.name} 离开，KP 权限已交由 ${this.profile.name}` });
+        this.handlers.onSystem?.({ text: `KP ${leaving.name} 离开，你已接任 KP` });
+      }
       this._rebuildHostRoster();
-      this._broadcastFromHost({ type: 'roster', roster: this.roster });
+      this._broadcastFromHost({ type: 'roster', roster: this.roster, kpClientId: this.kpClientId });
       this._broadcastFromHost({ type: 'system', text: `${leaving.name} 离开了房间` });
-      this.handlers.onRoster?.(this.roster);
+      this.handlers.onRoster?.(this.roster, this.kpClientId);
       this.handlers.onSystem?.({ text: `${leaving.name} 离开了房间` });
     };
 
@@ -331,18 +394,35 @@ export class RoomClient {
     conn.on('error', handleLeave);
   }
 
+  _applyTransferKpOnHost(targetClientId, fromName) {
+    const targetMember = this.roster.find((m) => m.clientId === targetClientId);
+    if (!targetMember) return;
+    this.kpClientId = targetClientId;
+    this._rebuildHostRoster();
+    const notice = `👑 ${fromName} 已将 KP（房主）转让给 ${targetMember.name}`;
+    this._broadcastFromHost({ type: 'roster', roster: this.roster, kpClientId: this.kpClientId });
+    this._broadcastFromHost({ type: 'system', text: notice });
+    this.handlers.onRoster?.(this.roster, this.kpClientId);
+    this.handlers.onSystem?.({ text: notice });
+  }
+
   _handleGuestMessage(msg) {
     if (msg.type === 'welcome') {
+      this.kpClientId = msg.kpClientId || this.kpClientId;
+      this.tableLocked = Boolean(msg.tableLocked);
       this.roster = msg.roster || [];
       this.handlers.onWelcome?.({
         roomId: this.roomId,
         role: 'guest',
+        kpClientId: this.kpClientId,
+        tableLocked: this.tableLocked,
         roster: this.roster,
         history: msg.history || [],
       });
     } else if (msg.type === 'roster') {
+      if (msg.kpClientId) this.kpClientId = msg.kpClientId;
       this.roster = msg.roster || [];
-      this.handlers.onRoster?.(this.roster);
+      this.handlers.onRoster?.(this.roster, this.kpClientId);
     } else if (msg.type === 'system') {
       this.handlers.onSystem?.({ text: msg.text });
     } else if (msg.type === 'roll_start') {
@@ -351,6 +431,15 @@ export class RoomClient {
       this.handlers.onRemoteRollResult?.(msg.record);
     } else if (msg.type === 'reveal_secret') {
       this.handlers.onSecretRevealed?.(msg.record);
+    } else if (msg.type === 'kp_prompt') {
+      this.handlers.onKpPrompt?.(msg);
+    } else if (msg.type === 'kp_lock') {
+      this.tableLocked = Boolean(msg.locked);
+      this.handlers.onTableLockChange?.(msg);
+    } else if (msg.type === 'kp_clear_table') {
+      this.handlers.onKpClearTable?.(msg.kpName);
+    } else if (msg.type === 'kp_clear_history') {
+      this.handlers.onKpClearHistory?.(msg.kpName);
     }
   }
 
@@ -360,7 +449,7 @@ export class RoomClient {
         clientId: this.profile.clientId,
         name: this.profile.name,
         color: this.profile.color,
-        role: 'host',
+        isKP: this.profile.clientId === this.kpClientId,
       },
     ];
     for (const g of this.guestConns.values()) {
@@ -368,7 +457,7 @@ export class RoomClient {
         clientId: g.clientId,
         name: g.name,
         color: g.color,
-        role: 'guest',
+        isKP: g.clientId === this.kpClientId,
       });
     }
     this.roster = list;
@@ -426,7 +515,7 @@ export class RoomClient {
     }
   }
 
-  broadcastRollResult(record) {
+  broadcastRollResult(record, kpRecord = null) {
     if (!this.connected) return;
     const fullRecord = {
       ...record,
@@ -438,10 +527,74 @@ export class RoomClient {
     if (this.role === 'host') {
       this.roomHistory.unshift(fullRecord);
       if (this.roomHistory.length > 30) this.roomHistory.pop();
-      this._broadcastFromHost({ type: 'roll_result', record: fullRecord });
+
+      for (const entry of this.guestConns.values()) {
+        if (!entry.conn?.open) continue;
+        const payloadRec = kpRecord && entry.clientId === this.kpClientId
+          ? { ...kpRecord, isSecret: true, kpSpyView: true }
+          : fullRecord;
+        try { entry.conn.send({ type: 'roll_result', record: payloadRec }); } catch {}
+      }
     } else if (this.role === 'guest' && this.hostConn?.open) {
-      this.hostConn.send({ type: 'roll_result', record: fullRecord });
+      this.hostConn.send({ type: 'roll_result', record: fullRecord, kpRecord });
     }
+  }
+
+  transferKP(targetClientId) {
+    if (!this.connected || !this.isKP || targetClientId === this.profile.clientId) return;
+    if (this.role === 'host') {
+      this._applyTransferKpOnHost(targetClientId, this.profile.name);
+    } else if (this.role === 'guest' && this.hostConn?.open) {
+      this.hostConn.send({ type: 'transfer_kp', targetClientId });
+    }
+  }
+
+  sendKpPrompt(title, expr) {
+    if (!this.connected || !this.isKP) return;
+    const payload = {
+      type: 'kp_prompt',
+      title: String(title || '检定').slice(0, 24),
+      expr: String(expr || '1d20').slice(0, 40),
+      kpName: this.profile.name,
+    };
+    if (this.role === 'host') {
+      this._broadcastFromHost(payload);
+    } else if (this.role === 'guest' && this.hostConn?.open) {
+      this.hostConn.send(payload);
+    }
+  }
+
+  setTableLocked(locked) {
+    if (!this.connected || !this.isKP) return;
+    this.tableLocked = Boolean(locked);
+    const payload = { type: 'kp_lock', locked: this.tableLocked, kpName: this.profile.name };
+    if (this.role === 'host') {
+      this._broadcastFromHost(payload);
+    } else if (this.role === 'guest' && this.hostConn?.open) {
+      this.hostConn.send(payload);
+    }
+    this.handlers.onTableLockChange?.(payload);
+  }
+
+  kpClearTable() {
+    if (!this.connected || !this.isKP) return;
+    if (this.role === 'host') {
+      this._broadcastFromHost({ type: 'kp_clear_table', kpName: this.profile.name });
+    } else if (this.role === 'guest' && this.hostConn?.open) {
+      this.hostConn.send({ type: 'kp_clear_table' });
+    }
+    this.handlers.onKpClearTable?.(this.profile.name);
+  }
+
+  kpClearHistory() {
+    if (!this.connected || !this.isKP) return;
+    if (this.role === 'host') {
+      this.roomHistory = [];
+      this._broadcastFromHost({ type: 'kp_clear_history', kpName: this.profile.name });
+    } else if (this.role === 'guest' && this.hostConn?.open) {
+      this.hostConn.send({ type: 'kp_clear_history' });
+    }
+    this.handlers.onKpClearHistory?.(this.profile.name);
   }
 
   broadcastRevealSecret(record) {
