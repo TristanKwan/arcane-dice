@@ -16,10 +16,25 @@ const PEER_PREFIX = 'arcane-dice-trpg-v1-';
 const PEER_CONFIG = {
   debug: 0,
   config: {
+    iceCandidatePoolSize: 4,
     iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
+      // 国内可直连 STUN（无代理优先秒通）
+      { urls: 'stun:stun.qq.com:3478' },
+      { urls: 'stun:stun.miwifi.com:3478' },
+      { urls: 'stun:stun.chat.bilibili.com:3478' },
+      // 国际高可用 STUN
       { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.l.google.com:19302' },
+      // 公共 TURN 中继（兜底手机 4G/5G 与对称型 NAT）
+      {
+        urls: [
+          'turn:openrelay.metered.ca:80',
+          'turn:openrelay.metered.ca:443',
+          'turn:openrelay.metered.ca:443?transport=tcp',
+        ],
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
     ],
   },
 };
@@ -76,6 +91,8 @@ export class RoomClient {
     // Guest 端维护到房主的连接
     this.hostConn = null;
     this._connectSeq = 0;
+    this._connectTimer = null;
+    this._retryCount = 0;
   }
 
   get isKP() {
@@ -93,6 +110,10 @@ export class RoomClient {
   }
 
   _cleanupPeer() {
+    if (this._connectTimer) {
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
+    }
     for (const entry of this.guestConns.values()) {
       try { entry.conn.close(); } catch {}
     }
@@ -111,6 +132,7 @@ export class RoomClient {
 
   connect(roomId) {
     const seq = ++this._connectSeq;
+    this._retryCount = 0;
     this._cleanupPeer();
 
     this.roomId = sanitizeRoomId(roomId) || RoomClient.generateRoomCode();
@@ -182,6 +204,37 @@ export class RoomClient {
     const peer = new Peer(undefined, PEER_CONFIG);
     this.peer = peer;
 
+    const scheduleRetry = (reason) => {
+      if (seq !== this._connectSeq) return;
+      if (this._connectTimer) {
+        clearTimeout(this._connectTimer);
+        this._connectTimer = null;
+      }
+      if (this._retryCount < 2) {
+        this._retryCount += 1;
+        this.handlers.onStatusChange?.(false, this.roomId, 'connecting');
+        this.handlers.onSystem?.({ text: `${reason}，正在自动重试 (${this._retryCount}/2)...` });
+        try { peer.destroy(); } catch {}
+        this._connectTimer = setTimeout(() => {
+          if (seq === this._connectSeq) {
+            this._joinAsGuest(roomId, hostPeerId, seq);
+          }
+        }, 1200);
+      } else {
+        this.connected = false;
+        this.role = 'offline';
+        this.handlers.onStatusChange?.(false, this.roomId, 'offline');
+        this.handlers.onSystem?.({ text: '连接超时：可点房间面板「重连」或切换 Wi-Fi/流量再试' });
+      }
+    };
+
+    // 9 秒握手超时自动重试，避免弱网/对称 NAT 无限卡死
+    this._connectTimer = setTimeout(() => {
+      if (seq === this._connectSeq && !this.connected) {
+        scheduleRetry('P2P 握手超时');
+      }
+    }, 9000);
+
     peer.on('open', () => {
       if (seq !== this._connectSeq) return;
       const conn = peer.connect(hostPeerId, { reliable: true });
@@ -189,6 +242,11 @@ export class RoomClient {
 
       conn.on('open', () => {
         if (seq !== this._connectSeq) return;
+        if (this._connectTimer) {
+          clearTimeout(this._connectTimer);
+          this._connectTimer = null;
+        }
+        this._retryCount = 0;
         this.role = 'guest';
         this.connected = true;
         this.handlers.onStatusChange?.(true, this.roomId, 'guest');
@@ -210,23 +268,30 @@ export class RoomClient {
         this.connected = false;
         this.role = 'offline';
         this.handlers.onStatusChange?.(false, this.roomId, 'offline');
-        this.handlers.onSystem?.({ text: '房主已离开房间，可点击「加入」重新接管房间' });
+        this.handlers.onSystem?.({ text: '房主已离开或连接断开，可点击「重连」重试' });
       });
 
       conn.on('error', () => {
         if (seq !== this._connectSeq) return;
-        this.connected = false;
-        this.role = 'offline';
-        this.handlers.onStatusChange?.(false, this.roomId, 'offline');
+        if (!this.connected) {
+          scheduleRetry('通道握手失败');
+        } else {
+          this.connected = false;
+          this.role = 'offline';
+          this.handlers.onStatusChange?.(false, this.roomId, 'offline');
+        }
       });
     });
 
     peer.on('error', (err) => {
       if (seq !== this._connectSeq) return;
-      this.connected = false;
-      this.role = 'offline';
-      this.handlers.onStatusChange?.(false, this.roomId, 'offline');
-      this.handlers.onSystem?.({ text: `加入房间失败：${err?.type || '连接超时'}` });
+      if (!this.connected) {
+        scheduleRetry(`信号异常(${err?.type || 'network'})`);
+      } else {
+        this.connected = false;
+        this.role = 'offline';
+        this.handlers.onStatusChange?.(false, this.roomId, 'offline');
+      }
     });
   }
 
