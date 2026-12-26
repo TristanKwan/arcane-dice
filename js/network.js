@@ -681,9 +681,29 @@ export class RoomClient {
     }
   }
 
+  leave() {
+    this._connectSeq++;
+    this._retryCount = 0;
+    this._cleanupPeer();
+    this.roomId = '';
+    this.roster = [];
+    this.roomHistory = [];
+    this.tableLocked = false;
+    this.kpClientId = this.profile.clientId;
+
+    // 清除地址栏 ?room= 参数，避免刷新误重连
+    const url = new URL(window.location.href);
+    url.searchParams.delete('room');
+    window.history.replaceState({}, '', url.toString());
+
+    this.handlers.onStatusChange?.(false, '', 'offline');
+    this.handlers.onRoster?.([], this.kpClientId);
+  }
+
   getShareUrl() {
     const url = new URL(window.location.href);
-    url.searchParams.set('room', this.roomId);
+    if (this.roomId) url.searchParams.set('room', this.roomId);
+    else url.searchParams.delete('room');
     return url.toString();
   }
 
