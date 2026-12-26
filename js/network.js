@@ -266,15 +266,17 @@ export class RoomClient {
       }
 
       if (msg.type === 'roll_start') {
+        const isSecret = Boolean(msg.isSecret);
         const payload = {
           type: 'roll_start',
           rollId: String(msg.rollId || ''),
           clientId: sender.clientId,
           playerName: sender.name,
           playerColor: sender.color,
-          expr: String(msg.expr || '').slice(0, 80),
-          throwVector: msg.throwVector || null,
-          initialStates: Array.isArray(msg.initialStates) ? msg.initialStates.slice(0, 24) : null,
+          isSecret,
+          expr: isSecret ? '' : String(msg.expr || '').slice(0, 80),
+          throwVector: isSecret ? null : (msg.throwVector || null),
+          initialStates: isSecret ? null : (Array.isArray(msg.initialStates) ? msg.initialStates.slice(0, 24) : null),
         };
         this._broadcastFromHost(payload, peerId);
         this.handlers.onRemoteRollStart?.(payload);
@@ -293,6 +295,24 @@ export class RoomClient {
 
         this._broadcastFromHost({ type: 'roll_result', record }, peerId);
         this.handlers.onRemoteRollResult?.(record);
+        return;
+      }
+
+      if (msg.type === 'reveal_secret' && msg.record) {
+        const record = {
+          ...msg.record,
+          clientId: sender.clientId,
+          playerName: sender.name,
+          playerColor: sender.color,
+          isSecret: false,
+          wasSecret: true,
+        };
+        const idx = this.roomHistory.findIndex((h) => h.rollId && h.rollId === record.rollId);
+        if (idx >= 0) this.roomHistory[idx] = record;
+        else this.roomHistory.unshift(record);
+
+        this._broadcastFromHost({ type: 'reveal_secret', record }, peerId);
+        this.handlers.onSecretRevealed?.(record);
       }
     });
 
@@ -329,6 +349,8 @@ export class RoomClient {
       this.handlers.onRemoteRollStart?.(msg);
     } else if (msg.type === 'roll_result') {
       this.handlers.onRemoteRollResult?.(msg.record);
+    } else if (msg.type === 'reveal_secret') {
+      this.handlers.onSecretRevealed?.(msg.record);
     }
   }
 
@@ -384,7 +406,7 @@ export class RoomClient {
     }
   }
 
-  broadcastRollStart(rollId, expr, throwVector, initialStates = null) {
+  broadcastRollStart(rollId, expr, throwVector, initialStates = null, isSecret = false) {
     if (!this.connected) return;
     const payload = {
       type: 'roll_start',
@@ -392,9 +414,10 @@ export class RoomClient {
       clientId: this.profile.clientId,
       playerName: this.profile.name,
       playerColor: this.profile.color,
-      expr,
-      throwVector,
-      initialStates,
+      isSecret: Boolean(isSecret),
+      expr: isSecret ? '' : expr,
+      throwVector: isSecret ? null : throwVector,
+      initialStates: isSecret ? null : initialStates,
     };
     if (this.role === 'host') {
       this._broadcastFromHost(payload);
@@ -418,6 +441,25 @@ export class RoomClient {
       this._broadcastFromHost({ type: 'roll_result', record: fullRecord });
     } else if (this.role === 'guest' && this.hostConn?.open) {
       this.hostConn.send({ type: 'roll_result', record: fullRecord });
+    }
+  }
+
+  broadcastRevealSecret(record) {
+    if (!this.connected) return;
+    const revealed = {
+      ...record,
+      clientId: this.profile.clientId,
+      playerName: this.profile.name,
+      playerColor: this.profile.color,
+      isSecret: false,
+      wasSecret: true,
+    };
+    if (this.role === 'host') {
+      const idx = this.roomHistory.findIndex((h) => h.rollId && h.rollId === revealed.rollId);
+      if (idx >= 0) this.roomHistory[idx] = revealed;
+      this._broadcastFromHost({ type: 'reveal_secret', record: revealed });
+    } else if (this.role === 'guest' && this.hostConn?.open) {
+      this.hostConn.send({ type: 'reveal_secret', record: revealed });
     }
   }
 
