@@ -1,6 +1,6 @@
-import { DiceEngine } from './engine.js';
-import { soundEngine } from './sound.js';
-import { RoomClient } from './network.js';
+import { DiceEngine } from './engine.js?v=2';
+import { soundEngine } from './sound.js?v=2';
+import { RoomClient } from './network.js?v=2';
 
 const SUPPORTED_DICE = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'];
 
