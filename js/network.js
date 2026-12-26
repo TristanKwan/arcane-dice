@@ -274,6 +274,7 @@ export class RoomClient {
           playerColor: sender.color,
           expr: String(msg.expr || '').slice(0, 80),
           throwVector: msg.throwVector || null,
+          initialStates: Array.isArray(msg.initialStates) ? msg.initialStates.slice(0, 24) : null,
         };
         this._broadcastFromHost(payload, peerId);
         this.handlers.onRemoteRollStart?.(payload);
@@ -383,7 +384,7 @@ export class RoomClient {
     }
   }
 
-  broadcastRollStart(rollId, expr, throwVector) {
+  broadcastRollStart(rollId, expr, throwVector, initialStates = null) {
     if (!this.connected) return;
     const payload = {
       type: 'roll_start',
@@ -393,6 +394,7 @@ export class RoomClient {
       playerColor: this.profile.color,
       expr,
       throwVector,
+      initialStates,
     };
     if (this.role === 'host') {
       this._broadcastFromHost(payload);
