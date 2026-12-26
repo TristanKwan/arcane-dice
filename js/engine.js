@@ -269,10 +269,12 @@ export class DiceEngine {
    * @param {Array<{kind: string, groupId: number, role?: string}>} diceRequests
    * @param {{dx?: number, dz?: number, power?: number}} throwVector
    * @param {(results: Array) => void} onSettled
+   * @param {Array|null} customInitialStates 可选：复现发起者的初始位置/速度/角速度
+   * @returns {Array} 本次生成的初始物理状态数组
    */
-  roll(diceRequests, throwVector = null, onSettled = null) {
+  roll(diceRequests, throwVector = null, onSettled = null, customInitialStates = null) {
     this.clearDice();
-    if (!diceRequests.length) return;
+    if (!diceRequests.length) return [];
 
     this.onSettled = onSettled;
     this.isRolling = true;
@@ -288,6 +290,7 @@ export class DiceEngine {
 
     const total = diceRequests.length;
     const cols = Math.ceil(Math.sqrt(total));
+    const generatedStates = [];
 
     diceRequests.forEach((req, index) => {
       const spec = getDiceSpec(req.kind);
@@ -307,40 +310,65 @@ export class DiceEngine {
         sleepTimeLimit: 0.35,
       });
 
-      // 起始点按网格微错开，避免初始重叠爆炸
-      const row = Math.floor(index / cols);
-      const col = index % cols;
-      const offsetX = (col - (cols - 1) / 2) * 1.95;
-      const offsetZ = (row - (Math.ceil(total / cols) - 1) / 2) * 1.95;
+      const preset = Array.isArray(customInitialStates) ? customInitialStates[index] : null;
+      let posArr;
+      let quatArr;
+      let velArr;
+      let angVelArr;
 
-      const startAnchorX = throwVector ? -dirX * 3.5 : 4.2;
-      const startAnchorZ = throwVector ? -dirZ * 2.2 : 1.8;
+      if (preset && preset.pos && preset.quat && preset.vel && preset.angVel) {
+        posArr = preset.pos;
+        quatArr = preset.quat;
+        velArr = preset.vel;
+        angVelArr = preset.angVel;
+      } else {
+        // 起始点按网格微错开，避免初始重叠爆炸
+        const row = Math.floor(index / cols);
+        const col = index % cols;
+        const offsetX = (col - (cols - 1) / 2) * 1.95;
+        const offsetZ = (row - (Math.ceil(total / cols) - 1) / 2) * 1.95;
 
-      body.position.set(
-        THREE.MathUtils.clamp(startAnchorX + offsetX * 0.7, -this.trayHalfW + 1.5, this.trayHalfW - 1.5),
-        4.2 + (index % 3) * 0.75 + Math.random() * 0.6,
-        THREE.MathUtils.clamp(startAnchorZ + offsetZ * 0.7, -this.trayHalfD + 1.5, this.trayHalfD - 1.5)
-      );
+        const startAnchorX = throwVector ? -dirX * 3.5 : 4.2;
+        const startAnchorZ = throwVector ? -dirZ * 2.2 : 1.8;
 
-      // 随机初始朝向
-      body.quaternion.setFromEuler(
-        Math.random() * Math.PI * 2,
-        Math.random() * Math.PI * 2,
-        Math.random() * Math.PI * 2
-      );
+        posArr = [
+          THREE.MathUtils.clamp(startAnchorX + offsetX * 0.7, -this.trayHalfW + 1.5, this.trayHalfW - 1.5),
+          4.2 + (index % 3) * 0.75 + Math.random() * 0.6,
+          THREE.MathUtils.clamp(startAnchorZ + offsetZ * 0.7, -this.trayHalfD + 1.5, this.trayHalfD - 1.5),
+        ];
 
-      // 初速度与旋转角速度
-      const speed = (7.2 + Math.random() * 3.4) * power;
-      body.velocity.set(
-        dirX * speed + (Math.random() - 0.5) * 3.0,
-        1.8 + Math.random() * 2.0,
-        dirZ * speed + (Math.random() - 0.5) * 3.0
-      );
-      body.angularVelocity.set(
-        (Math.random() - 0.5) * 22,
-        (Math.random() - 0.5) * 22,
-        (Math.random() - 0.5) * 22
-      );
+        const q = new CANNON.Quaternion();
+        q.setFromEuler(
+          Math.random() * Math.PI * 2,
+          Math.random() * Math.PI * 2,
+          Math.random() * Math.PI * 2
+        );
+        quatArr = [q.x, q.y, q.z, q.w];
+
+        const speed = (7.2 + Math.random() * 3.4) * power;
+        velArr = [
+          dirX * speed + (Math.random() - 0.5) * 3.0,
+          1.8 + Math.random() * 2.0,
+          dirZ * speed + (Math.random() - 0.5) * 3.0,
+        ];
+        angVelArr = [
+          (Math.random() - 0.5) * 22,
+          (Math.random() - 0.5) * 22,
+          (Math.random() - 0.5) * 22,
+        ];
+      }
+
+      body.position.set(posArr[0], posArr[1], posArr[2]);
+      body.quaternion.set(quatArr[0], quatArr[1], quatArr[2], quatArr[3]);
+      body.velocity.set(velArr[0], velArr[1], velArr[2]);
+      body.angularVelocity.set(angVelArr[0], angVelArr[1], angVelArr[2]);
+
+      generatedStates.push({
+        pos: posArr.map((n) => Number(n.toFixed(3))),
+        quat: quatArr.map((n) => Number(n.toFixed(4))),
+        vel: velArr.map((n) => Number(n.toFixed(3))),
+        angVel: angVelArr.map((n) => Number(n.toFixed(3))),
+      });
 
       body.addEventListener('collide', (e) => {
         const impact = Math.abs(e.contact.getImpactVelocityAlongNormal());
@@ -358,7 +386,78 @@ export class DiceEngine {
         role: req.role || null,
         mesh,
         body,
+        snapAnim: null,
       });
+    });
+
+    return generatedStates;
+  }
+
+  /**
+   * 队友收到发起者的权威最终姿态后，丝滑校准每颗 3D 骰子的落点与朝上面
+   */
+  syncFinalTransforms(transforms, fallbackRequests = null) {
+    if (!Array.isArray(transforms) || !transforms.length) return;
+
+    // 若本地尚未创建对应数量的骰子（例如刚进房或漏了 roll_start），按请求补建
+    if (this.activeDice.length !== transforms.length && Array.isArray(fallbackRequests) && fallbackRequests.length === transforms.length) {
+      this.clearDice();
+      fallbackRequests.forEach((req, idx) => {
+        const t = transforms[idx];
+        const spec = getDiceSpec(req.kind);
+        const materials = buildDiceMaterials(req.kind, this.theme);
+        const mesh = new THREE.Mesh(spec.geometry, materials);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.position.set(t.pos[0], t.pos[1], t.pos[2]);
+        mesh.quaternion.set(t.quat[0], t.quat[1], t.quat[2], t.quat[3]);
+        this.scene.add(mesh);
+
+        const body = new CANNON.Body({ mass: 0, shape: spec.shape });
+        body.position.set(t.pos[0], t.pos[1], t.pos[2]);
+        body.quaternion.set(t.quat[0], t.quat[1], t.quat[2], t.quat[3]);
+        this.world.addBody(body);
+
+        this.activeDice.push({
+          kind: req.kind,
+          groupId: req.groupId,
+          role: req.role || null,
+          mesh,
+          body,
+          snapAnim: null,
+        });
+      });
+      this.isRolling = false;
+      return;
+    }
+
+    if (this.activeDice.length !== transforms.length) return;
+
+    this.isRolling = false;
+    this.onSettled = null;
+    const now = performance.now();
+
+    this.activeDice.forEach((die, idx) => {
+      const t = transforms[idx];
+      if (!t || !t.pos || !t.quat) return;
+
+      // 冻结本地物理体，避免继续漂移
+      die.body.type = CANNON.Body.STATIC;
+      die.body.mass = 0;
+      die.body.updateMassProperties();
+      die.body.velocity.setZero();
+      die.body.angularVelocity.setZero();
+      die.body.position.set(t.pos[0], t.pos[1], t.pos[2]);
+      die.body.quaternion.set(t.quat[0], t.quat[1], t.quat[2], t.quat[3]);
+
+      die.snapAnim = {
+        fromPos: die.mesh.position.clone(),
+        fromQuat: die.mesh.quaternion.clone(),
+        toPos: new THREE.Vector3(t.pos[0], t.pos[1], t.pos[2]),
+        toQuat: new THREE.Quaternion(t.quat[0], t.quat[1], t.quat[2], t.quat[3]),
+        startTime: now,
+        duration: 280,
+      };
     });
   }
 
@@ -402,6 +501,19 @@ export class DiceEngine {
         groupId: die.groupId,
         role: die.role,
         rawVal,
+        finalTransform: {
+          pos: [
+            Number(die.mesh.position.x.toFixed(3)),
+            Number(die.mesh.position.y.toFixed(3)),
+            Number(die.mesh.position.z.toFixed(3)),
+          ],
+          quat: [
+            Number(die.mesh.quaternion.x.toFixed(4)),
+            Number(die.mesh.quaternion.y.toFixed(4)),
+            Number(die.mesh.quaternion.z.toFixed(4)),
+            Number(die.mesh.quaternion.w.toFixed(4)),
+          ],
+        },
       };
     });
 
@@ -421,8 +533,17 @@ export class DiceEngine {
     this.world.step(1 / 60, dt, 4);
 
     for (const die of this.activeDice) {
-      die.mesh.position.copy(die.body.position);
-      die.mesh.quaternion.copy(die.body.quaternion);
+      if (die.snapAnim) {
+        const elapsed = now - die.snapAnim.startTime;
+        const t = Math.min(1, elapsed / die.snapAnim.duration);
+        const eased = 1 - Math.pow(1 - t, 3);
+        die.mesh.position.lerpVectors(die.snapAnim.fromPos, die.snapAnim.toPos, eased);
+        die.mesh.quaternion.slerpQuaternions(die.snapAnim.fromQuat, die.snapAnim.toQuat, eased);
+        if (t >= 1) die.snapAnim = null;
+      } else {
+        die.mesh.position.copy(die.body.position);
+        die.mesh.quaternion.copy(die.body.quaternion);
+      }
     }
 
     this._checkSettled(now);
