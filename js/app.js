@@ -1,6 +1,6 @@
-import { DiceEngine } from './engine.js?v=6';
-import { soundEngine } from './sound.js?v=6';
-import { RoomClient } from './network.js?v=6';
+import { DiceEngine } from './engine.js?v=7';
+import { soundEngine } from './sound.js?v=7';
+import { RoomClient } from './network.js?v=7';
 
 const SUPPORTED_DICE = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'];
 
@@ -71,6 +71,7 @@ const els = {
   btnJoinRoom: document.getElementById('btn-join-room'),
   btnReconnectRoom: document.getElementById('btn-reconnect-room'),
   btnNewRoom: document.getElementById('btn-new-room'),
+  btnLeaveRoom: document.getElementById('btn-leave-room'),
   inviteUrlInput: document.getElementById('invite-url-input'),
   btnCopyInvite: document.getElementById('btn-copy-invite'),
   rosterCount: document.getElementById('roster-count'),
@@ -652,12 +653,13 @@ function renderPlayerStrip(roster) {
 }
 
 function syncKpPermissionsUI() {
-  const amKp = roomClient.isKP;
+  const amKp = roomClient.connected && roomClient.isKP;
   els.btnKpPanel.classList.toggle('hidden', !amKp);
   if (!amKp) {
     els.kpDrawer.classList.add('closed');
     els.btnKpPanel.setAttribute('aria-expanded', 'false');
   }
+  els.btnLeaveRoom.disabled = !roomClient.roomId;
   refreshRoomMetaUI(roomClient.connected, roomClient.roomId, roomClient.role);
   syncLockUI();
 }
@@ -711,6 +713,13 @@ function renderRoster(roster) {
 
 function refreshRoomMetaUI(connected, roomId, role = roomClient.role) {
   els.roomStatusDot.classList.toggle('offline', !connected);
+  if (!roomId) {
+    els.roomLabel.textContent = '未加入房间';
+    els.roomOnlineCount.textContent = '单机';
+    els.roomIdInput.value = '';
+    els.inviteUrlInput.value = '请先加入或新建房间';
+    return;
+  }
   const roleLabel = role === 'connecting' ? '连接中' : !connected ? '离线' : roomClient.isKP ? 'KP' : '玩家';
   els.roomLabel.textContent = `房间 ${roomId} · ${roleLabel}`;
   els.roomIdInput.value = roomId;
@@ -890,6 +899,24 @@ els.btnNewRoom.addEventListener('click', () => {
   renderHistory();
   roomClient.connect(code);
   showToast(`已创建新房间 ${code}`);
+});
+
+els.btnLeaveRoom.addEventListener('click', () => {
+  if (!roomClient.roomId) return;
+  const oldRoom = roomClient.roomId;
+  roomClient.leave();
+  state.history = [];
+  state.tableLocked = false;
+  state.rollingClientIds.clear();
+  state.rollingSecretIds.clear();
+  state.lastRollByClient.clear();
+  els.promptBanner.classList.add('hidden');
+  els.rollingBanner.classList.add('hidden');
+  els.resultBanner.classList.add('hidden');
+  engine.clearDice();
+  renderHistory();
+  syncKpPermissionsUI();
+  showToast(`已退出房间 ${oldRoom}`);
 });
 
 els.btnCopyInvite.addEventListener('click', async () => {
