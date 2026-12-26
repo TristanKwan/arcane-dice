@@ -1,6 +1,6 @@
-import { DiceEngine } from './engine.js?v=2';
-import { soundEngine } from './sound.js?v=2';
-import { RoomClient } from './network.js?v=2';
+import { DiceEngine } from './engine.js?v=3';
+import { soundEngine } from './sound.js?v=3';
+import { RoomClient } from './network.js?v=3';
 
 const SUPPORTED_DICE = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'];
 
@@ -239,10 +239,6 @@ function executeRoll(exprOverride = null, throwVector = null, broadcast = true) 
   const rollId = `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   state.activeRemoteRollId = null;
 
-  if (broadcast) {
-    roomClient.broadcastRollStart(rollId, parsed.expr, throwVector);
-  }
-
   els.btnRoll.disabled = true;
   showRollingIndicator(
     roomClient.profile.clientId,
@@ -251,11 +247,15 @@ function executeRoll(exprOverride = null, throwVector = null, broadcast = true) 
     parsed.expr
   );
 
-  engine.roll(diceRequests, throwVector, (rawResults) => {
+  const initialStates = engine.roll(diceRequests, throwVector, (rawResults) => {
     els.btnRoll.disabled = false;
     clearRollingIndicator(roomClient.profile.clientId);
     handleLocalRollResult(rollId, parsed, rawResults, broadcast);
   });
+
+  if (broadcast) {
+    roomClient.broadcastRollStart(rollId, parsed.expr, throwVector, initialStates);
+  }
 }
 
 function handleLocalRollResult(rollId, parsed, rawResults, broadcast) {
@@ -323,6 +323,7 @@ function handleLocalRollResult(rollId, parsed, rawResults, broadcast) {
   }
 
   const timeStr = new Date().toTimeString().slice(0, 8);
+  const finalTransforms = rawResults.map((r) => r.finalTransform).filter(Boolean);
   const record = {
     rollId,
     clientId: roomClient.profile.clientId,
@@ -333,6 +334,7 @@ function handleLocalRollResult(rollId, parsed, rawResults, broadcast) {
     items: breakdownItems,
     critState,
     timeStr,
+    finalTransforms,
   };
 
   presentRollRecord(record);
@@ -557,11 +559,18 @@ const roomClient = new RoomClient({
     state.activeRemoteRollId = data.rollId || null;
     showRollingIndicator(data.clientId, data.playerName, data.playerColor, data.expr);
     const diceRequests = buildDiceRequests(parsed);
-    // 同步在本地播放 3D 滚动动画，但不以本地物理结果覆盖权威结果
-    engine.roll(diceRequests, data.throwVector || null, null);
+    // 用发起者相同的初始物理参数同步起抛
+    engine.roll(diceRequests, data.throwVector || null, null, data.initialStates || null);
   },
   onRemoteRollResult(record) {
     if (!record) return;
+    if (Array.isArray(record.finalTransforms) && record.finalTransforms.length) {
+      let fallbackReqs = null;
+      try {
+        fallbackReqs = buildDiceRequests(parseRollExpression(record.expr));
+      } catch {}
+      engine.syncFinalTransforms(record.finalTransforms, fallbackReqs);
+    }
     presentRollRecord(record);
   },
 });
