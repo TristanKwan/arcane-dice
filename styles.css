@@ -1081,6 +1081,35 @@ body {
   background: rgba(230, 195, 122, 0.14);
 }
 
+.room-footer {
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.leave-room-btn {
+  width: 100%;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid rgba(226, 92, 92, 0.5);
+  background: rgba(226, 92, 92, 0.14);
+  color: #ff9c9c;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.leave-room-btn:hover {
+  border-color: #e25c5c;
+  background: rgba(226, 92, 92, 0.28);
+  color: #ffffff;
+}
+
+.leave-room-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .history-player {
   display: flex;
   align-items: center;
