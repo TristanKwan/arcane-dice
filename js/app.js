@@ -1,6 +1,6 @@
-import { DiceEngine } from './engine.js?v=4';
-import { soundEngine } from './sound.js?v=4';
-import { RoomClient } from './network.js?v=4';
+import { DiceEngine } from './engine.js?v=5';
+import { soundEngine } from './sound.js?v=5';
+import { RoomClient } from './network.js?v=5';
 
 const SUPPORTED_DICE = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'];
 
@@ -9,6 +9,8 @@ const state = {
   modifier: 0,
   advMode: 'none', // 'none' | 'adv' | 'dis'
   secretMode: false,
+  tableLocked: false,
+  activePromptExpr: null,
   history: [],
   secretVault: new Map(), // rollId -> 本人真实暗骰记录（用于一键公开）
   customExprMode: false,
@@ -72,6 +74,23 @@ const els = {
   btnCopyInvite: document.getElementById('btn-copy-invite'),
   rosterCount: document.getElementById('roster-count'),
   rosterList: document.getElementById('roster-list'),
+  // KP 控制台与检定横幅
+  btnKpPanel: document.getElementById('btn-kp-panel'),
+  kpDrawer: document.getElementById('kp-drawer'),
+  btnCloseKp: document.getElementById('btn-close-kp'),
+  kpPresetBtns: Array.from(document.querySelectorAll('.kp-preset-btn')),
+  kpPromptTitle: document.getElementById('kp-prompt-title'),
+  kpPromptExpr: document.getElementById('kp-prompt-expr'),
+  btnSendPrompt: document.getElementById('btn-send-prompt'),
+  btnKpLock: document.getElementById('btn-kp-lock'),
+  btnKpClearTable: document.getElementById('btn-kp-clear-table'),
+  btnKpClearHistory: document.getElementById('btn-kp-clear-history'),
+  promptBanner: document.getElementById('prompt-banner'),
+  promptTitle: document.getElementById('prompt-title'),
+  promptExpr: document.getElementById('prompt-expr'),
+  btnAcceptPrompt: document.getElementById('btn-accept-prompt'),
+  btnDismissPrompt: document.getElementById('btn-dismiss-prompt'),
+  lockBanner: document.getElementById('lock-banner'),
 };
 
 const engine = new DiceEngine(els.canvas);
@@ -238,7 +257,19 @@ function clearRollingIndicator(clientId) {
   }
 }
 
+function syncLockUI() {
+  const blockedForMe = state.tableLocked && !roomClient.isKP;
+  els.lockBanner.classList.toggle('hidden', !state.tableLocked);
+  els.btnRoll.disabled = blockedForMe || engine.isRolling;
+  els.btnKpLock.classList.toggle('locked-active', state.tableLocked);
+  els.btnKpLock.textContent = state.tableLocked ? '🔓 解锁桌面' : '🔒 锁定桌面';
+}
+
 function executeRoll(exprOverride = null, throwVector = null, broadcast = true) {
+  if (state.tableLocked && !roomClient.isKP) {
+    showToast('🔒 KP 已锁定桌面，请等待解锁后再投掷');
+    return;
+  }
   const rawExpr = (exprOverride ?? els.exprInput.value).trim() || '1d20';
   let parsed;
   try {
@@ -362,8 +393,8 @@ function handleLocalRollResult(rollId, parsed, rawResults, broadcast, isSecret =
 
   if (broadcast) {
     if (isSecret) {
-      // 协议级保密：只广播暗骰事件，绝不发送真实点数、表达式或 3D 姿态
-      roomClient.broadcastRollResult({
+      // 协议级保密：普通成员仅收暗骰脱敏包；如果投掷者不是 KP，则悄悄给 KP 发送透视版
+      const publicSecret = {
         rollId,
         clientId: roomClient.profile.clientId,
         playerName: roomClient.profile.name,
@@ -374,7 +405,9 @@ function handleLocalRollResult(rollId, parsed, rawResults, broadcast, isSecret =
         critState: 'none',
         timeStr,
         isSecret: true,
-      });
+      };
+      const kpSpyRecord = roomClient.isKP ? null : { ...fullRecord, isSecretOwner: false, kpSpyView: true };
+      roomClient.broadcastRollResult(publicSecret, kpSpyRecord);
     } else {
       roomClient.broadcastRollResult(fullRecord);
     }
@@ -382,6 +415,11 @@ function handleLocalRollResult(rollId, parsed, rawResults, broadcast, isSecret =
 }
 
 function presentRollRecord(record) {
+  if (record.isSecret && record.kpSpyView && record.rollId) {
+    // KP 收到玩家暗骰透视包，也存入本地仓库方便 KP 帮玩家揭晓
+    state.secretVault.set(record.rollId, record);
+  }
+
   if (record.clientId) {
     state.rollingClientIds.delete(record.clientId);
     state.rollingSecretIds.delete(record.clientId);
@@ -389,7 +427,7 @@ function presentRollRecord(record) {
       total: record.total,
       expr: record.expr,
       isSecret: Boolean(record.isSecret),
-      isSecretOwner: Boolean(record.isSecretOwner),
+      canViewSecret: Boolean(record.isSecretOwner || record.kpSpyView),
     });
     renderPlayerStrip(roomClient.roster);
   }
@@ -397,13 +435,14 @@ function presentRollRecord(record) {
   renderResultBanner(record);
   pushHistory(record);
 
-  if (!record.isSecret || record.isSecretOwner) {
+  if (!record.isSecret || record.isSecretOwner || record.kpSpyView) {
     if (record.critState === 'success') soundEngine.playCritSuccess();
     else if (record.critState === 'fail') soundEngine.playCritFail();
   }
 }
 
 function renderResultBanner(record) {
+  const canViewSecret = Boolean(record.isSecretOwner || record.kpSpyView);
   const pColor = record.isSecret ? '#b78bfa' : (record.playerColor || '#e6c37a');
   els.resultCard.style.setProperty('--player-color', pColor);
   els.resultCard.classList.remove('crit-success', 'crit-fail', 'secret-roll');
@@ -423,7 +462,11 @@ function renderResultBanner(record) {
 
   if (record.isSecret) {
     els.resultCard.classList.add('secret-roll');
-    els.resultTag.textContent = record.isSecretOwner ? '🔒 暗骰 · 仅自己可见' : '🔒 暗骰 · 结果已隐藏';
+    els.resultTag.textContent = record.kpSpyView
+      ? '👁️ KP 视角 · 玩家暗骰'
+      : record.isSecretOwner
+        ? '🔒 暗骰 · 仅自己可见'
+        : '🔒 暗骰 · 结果已隐藏';
     els.resultTag.className = 'result-tag secret';
   } else if (record.wasSecret) {
     els.resultCard.classList.add('secret-roll');
@@ -439,14 +482,14 @@ function renderResultBanner(record) {
     els.resultTag.className = 'result-tag fail';
   }
 
-  els.resultExpr.textContent = record.isSecret && !record.isSecretOwner ? '暗骰' : record.expr;
-  els.resultTotal.textContent = record.isSecret && !record.isSecretOwner ? '???' : String(record.total);
+  els.resultExpr.textContent = record.isSecret && !canViewSecret ? '暗骰' : record.expr;
+  els.resultTotal.textContent = record.isSecret && !canViewSecret ? '???' : String(record.total);
   els.resultBreakdown.innerHTML = '';
 
-  if (record.isSecret && !record.isSecretOwner) {
+  if (record.isSecret && !canViewSecret) {
     const chip = document.createElement('span');
     chip.className = 'die-chip';
-    chip.textContent = '仅投掷者可见';
+    chip.textContent = '仅投掷者与 KP 可见';
     els.resultBreakdown.appendChild(chip);
   } else {
     for (const item of record.items || []) {
@@ -464,9 +507,10 @@ function renderResultBanner(record) {
 }
 
 function pushHistory(record) {
-  const isHiddenRemote = Boolean(record.isSecret && !record.isSecretOwner);
+  const canViewSecret = Boolean(record.isSecretOwner || record.kpSpyView);
+  const isHiddenRemote = Boolean(record.isSecret && !canViewSecret);
   const summary = isHiddenRemote
-    ? '暗骰结果仅投掷者可见'
+    ? '暗骰结果仅投掷者与 KP 可见'
     : (record.items || [])
         .map((i) => (i.dropped ? `(${i.label})` : i.label))
         .join(' · ');
@@ -480,7 +524,8 @@ function pushHistory(record) {
     playerName: record.playerName || '',
     playerColor: record.playerColor || '#e6c37a',
     isSecret: Boolean(record.isSecret),
-    isSecretOwner: Boolean(record.isSecretOwner),
+    canViewSecret,
+    kpSpyView: Boolean(record.kpSpyView),
     wasSecret: Boolean(record.wasSecret),
   };
 
@@ -508,11 +553,11 @@ function renderHistory() {
     const li = document.createElement('li');
     li.className = 'history-item';
     li.style.setProperty('--player-color', rec.isSecret ? '#b78bfa' : (rec.playerColor || '#e6c37a'));
-    const canReroll = !(rec.isSecret && !rec.isSecretOwner);
+    const canReroll = !(rec.isSecret && !rec.canViewSecret);
     li.title = canReroll ? '点击重新投掷该表达式' : '暗骰结果已隐藏';
 
     const secretBadge = rec.isSecret
-      ? '<span class="history-secret-badge">🔒 暗骰</span>'
+      ? (rec.kpSpyView ? '<span class="history-secret-badge">👁️ KP视角</span>' : '<span class="history-secret-badge">🔒 暗骰</span>')
       : rec.wasSecret
         ? '<span class="history-secret-badge">🔓 已公开</span>'
         : '';
@@ -535,7 +580,7 @@ function renderHistory() {
       </div>
     `;
 
-    if (rec.isSecret && rec.isSecretOwner && rec.rollId && state.secretVault.has(rec.rollId)) {
+    if (rec.isSecret && rec.canViewSecret && rec.rollId && state.secretVault.has(rec.rollId)) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'reveal-btn';
@@ -544,7 +589,7 @@ function renderHistory() {
         e.stopPropagation();
         const saved = state.secretVault.get(rec.rollId);
         if (!saved) return;
-        const revealed = { ...saved, isSecret: false, isSecretOwner: false, wasSecret: true };
+        const revealed = { ...saved, isSecret: false, isSecretOwner: false, kpSpyView: false, wasSecret: true };
         state.secretVault.delete(rec.rollId);
         roomClient.broadcastRevealSecret(revealed);
         presentRollRecord(revealed);
@@ -568,13 +613,14 @@ function renderHistory() {
 // ---------- 多人联机客户端与房间 UI ----------
 
 function renderPlayerStrip(roster) {
-  const list = roster && roster.length ? roster : [{ ...roomClient.profile, role: roomClient.role }];
+  const list = roster && roster.length ? roster : [{ ...roomClient.profile, isKP: roomClient.isKP }];
   els.playerStrip.innerHTML = '';
 
   for (const member of list) {
     const isRolling = state.rollingClientIds.has(member.clientId);
     const last = state.lastRollByClient.get(member.clientId);
     const isMe = member.clientId === roomClient.profile.clientId;
+    const isKpMember = Boolean(member.isKP || member.clientId === roomClient.kpClientId);
     const chip = document.createElement('div');
     chip.className = `player-chip${isRolling ? ' is-rolling' : ''}`;
     chip.style.setProperty('--player-color', member.color || '#e6c37a');
@@ -586,9 +632,9 @@ function renderPlayerStrip(roster) {
         ? '<span class="player-chip-status">🔒 暗骰中</span>'
         : '<span class="player-chip-status">🎲 投掷中</span>';
     } else if (last) {
-      if (last.isSecret && !last.isSecretOwner) {
+      if (last.isSecret && !last.canViewSecret) {
         statusHtml = '<span class="player-chip-status">🔒 暗骰</span>';
-      } else if (last.isSecret && last.isSecretOwner) {
+      } else if (last.isSecret && last.canViewSecret) {
         statusHtml = `<span class="player-chip-status">🔒 ${escapeHtml(last.expr)}=${escapeHtml(last.total)}</span>`;
       } else {
         statusHtml = `<span class="player-chip-status">${escapeHtml(last.expr)}=${escapeHtml(last.total)}</span>`;
@@ -597,41 +643,74 @@ function renderPlayerStrip(roster) {
 
     chip.innerHTML = `
       <span class="player-dot" style="background:${escapeHtml(member.color || '#e6c37a')}"></span>
-      <span>${member.role === 'host' ? '👑 ' : ''}${escapeHtml(member.name)}${isMe ? ' (我)' : ''}</span>
+      <span>${isKpMember ? '👑 ' : ''}${escapeHtml(member.name)}${isMe ? ' (我)' : ''}</span>
       ${statusHtml}
     `;
     els.playerStrip.appendChild(chip);
   }
 }
 
+function syncKpPermissionsUI() {
+  const amKp = roomClient.isKP;
+  els.btnKpPanel.classList.toggle('hidden', !amKp);
+  if (!amKp) {
+    els.kpDrawer.classList.add('closed');
+    els.btnKpPanel.setAttribute('aria-expanded', 'false');
+  }
+  refreshRoomMetaUI(roomClient.connected, roomClient.roomId, roomClient.role);
+  syncLockUI();
+}
+
 function renderRoster(roster) {
-  const list = roster && roster.length ? roster : [{ ...roomClient.profile, role: roomClient.role }];
+  const list = roster && roster.length ? roster : [{ ...roomClient.profile, isKP: roomClient.isKP }];
   els.roomOnlineCount.textContent = `${list.length}人`;
   els.rosterCount.textContent = String(list.length);
   els.rosterList.innerHTML = '';
 
   for (const member of list) {
     const isMe = member.clientId === roomClient.profile.clientId;
-    const roleTag = member.role === 'host' ? '房主' : '';
-    const badges = [roleTag, isMe ? '我' : ''].filter(Boolean).join(' · ');
+    const isKpMember = Boolean(member.isKP || member.clientId === roomClient.kpClientId);
+    const badges = [isKpMember ? '👑 KP' : '', isMe ? '我' : ''].filter(Boolean).join(' · ');
     const li = document.createElement('li');
     li.className = 'roster-item';
-    li.innerHTML = `
-      <span class="roster-user">
-        <span class="player-dot" style="background:${escapeHtml(member.color)}"></span>
-        <span>${escapeHtml(member.name)}</span>
-      </span>
-      ${badges ? `<span class="roster-self">${badges}</span>` : ''}
+
+    const userSpan = document.createElement('span');
+    userSpan.className = 'roster-user';
+    userSpan.innerHTML = `
+      <span class="player-dot" style="background:${escapeHtml(member.color)}"></span>
+      <span>${escapeHtml(member.name)}</span>
     `;
+    li.appendChild(userSpan);
+
+    const actions = document.createElement('span');
+    actions.className = 'roster-actions';
+    if (badges) {
+      const b = document.createElement('span');
+      b.className = 'roster-self';
+      b.textContent = badges;
+      actions.appendChild(b);
+    }
+    if (roomClient.isKP && !isMe) {
+      const transferBtn = document.createElement('button');
+      transferBtn.type = 'button';
+      transferBtn.className = 'transfer-kp-btn';
+      transferBtn.textContent = '转让KP';
+      transferBtn.addEventListener('click', () => {
+        roomClient.transferKP(member.clientId);
+      });
+      actions.appendChild(transferBtn);
+    }
+    li.appendChild(actions);
     els.rosterList.appendChild(li);
   }
 
   renderPlayerStrip(list);
+  syncKpPermissionsUI();
 }
 
 function refreshRoomMetaUI(connected, roomId, role = roomClient.role) {
   els.roomStatusDot.classList.toggle('offline', !connected);
-  const roleLabel = role === 'connecting' ? '连接中' : role === 'host' ? '房主' : role === 'guest' ? '成员' : '离线';
+  const roleLabel = role === 'connecting' ? '连接中' : !connected ? '离线' : roomClient.isKP ? 'KP' : '玩家';
   els.roomLabel.textContent = `房间 ${roomId} · ${roleLabel}`;
   els.roomIdInput.value = roomId;
   els.inviteUrlInput.value = roomClient.getShareUrl();
@@ -642,6 +721,7 @@ const roomClient = new RoomClient({
     refreshRoomMetaUI(connected, roomId, role);
   },
   onWelcome(data) {
+    state.tableLocked = Boolean(data.tableLocked);
     refreshRoomMetaUI(true, data.roomId);
     renderRoster(data.roster);
     // 载入房间已有历史
@@ -651,13 +731,13 @@ const roomClient = new RoomClient({
         expr: r.isSecret ? '暗骰' : r.expr,
         total: r.isSecret ? '???' : r.total,
         summary: r.isSecret
-          ? '暗骰结果仅投掷者可见'
+          ? '暗骰结果仅投掷者与 KP 可见'
           : (r.items || []).map((i) => (i.dropped ? `(${i.label})` : i.label)).join(' · '),
         timeStr: r.timeStr || '',
         playerName: r.playerName || '',
         playerColor: r.playerColor || '#e6c37a',
         isSecret: Boolean(r.isSecret),
-        isSecretOwner: false,
+        canViewSecret: false,
         wasSecret: Boolean(r.wasSecret),
       }));
       renderHistory();
@@ -668,6 +748,29 @@ const roomClient = new RoomClient({
   },
   onSystem(data) {
     if (data?.text) showToast(data.text);
+  },
+  onKpPrompt(data) {
+    if (!data?.expr) return;
+    state.activePromptExpr = data.expr;
+    els.promptTitle.textContent = data.title || '检定';
+    els.promptExpr.textContent = data.expr;
+    els.promptBanner.classList.remove('hidden');
+    showToast(`📢 KP ${data.kpName || ''} 发起了：${data.title || '检定'}`);
+  },
+  onTableLockChange(data) {
+    state.tableLocked = Boolean(data?.locked);
+    syncLockUI();
+    showToast(state.tableLocked ? '🔒 KP 已锁定桌面' : '🔓 KP 已解锁桌面');
+  },
+  onKpClearTable(kpName) {
+    engine.clearDice();
+    els.resultBanner.classList.add('hidden');
+    showToast(`🧹 KP ${kpName || ''} 清空了全员桌面`);
+  },
+  onKpClearHistory(kpName) {
+    state.history = [];
+    renderHistory();
+    showToast(`🗑 KP ${kpName || ''} 清空了房间历史`);
   },
   onRemoteRollStart(data) {
     if (!data) return;
@@ -794,6 +897,62 @@ els.btnCopyInvite.addEventListener('click', async () => {
     document.execCommand('copy');
     showToast('邀请链接已复制');
   }
+});
+
+// KP 控制台交互
+els.btnKpPanel.addEventListener('click', () => {
+  const closed = els.kpDrawer.classList.toggle('closed');
+  els.btnKpPanel.setAttribute('aria-expanded', String(!closed));
+});
+
+els.btnCloseKp.addEventListener('click', () => {
+  els.kpDrawer.classList.add('closed');
+  els.btnKpPanel.setAttribute('aria-expanded', 'false');
+});
+
+for (const btn of els.kpPresetBtns) {
+  btn.addEventListener('click', () => {
+    els.kpPromptTitle.value = btn.dataset.title || '';
+    els.kpPromptExpr.value = btn.dataset.expr || '1d20';
+  });
+}
+
+els.btnSendPrompt.addEventListener('click', () => {
+  const title = els.kpPromptTitle.value.trim() || '全员检定';
+  const expr = els.kpPromptExpr.value.trim() || '1d20';
+  try {
+    parseRollExpression(expr);
+  } catch (err) {
+    showToast(err.message);
+    return;
+  }
+  roomClient.sendKpPrompt(title, expr);
+  showToast(`📢 已向全员发送：${title} (${expr})`);
+});
+
+els.btnKpLock.addEventListener('click', () => {
+  roomClient.setTableLocked(!state.tableLocked);
+});
+
+els.btnKpClearTable.addEventListener('click', () => {
+  roomClient.kpClearTable();
+});
+
+els.btnKpClearHistory.addEventListener('click', () => {
+  roomClient.kpClearHistory();
+});
+
+els.btnAcceptPrompt.addEventListener('click', () => {
+  if (!state.activePromptExpr) return;
+  els.exprInput.value = state.activePromptExpr;
+  state.customExprMode = true;
+  syncUI();
+  els.promptBanner.classList.add('hidden');
+  executeRoll(state.activePromptExpr);
+});
+
+els.btnDismissPrompt.addEventListener('click', () => {
+  els.promptBanner.classList.add('hidden');
 });
 
 // ---------- 交互事件绑定 ----------
