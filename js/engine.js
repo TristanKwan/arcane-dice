@@ -29,11 +29,11 @@ export class DiceEngine {
   _initScene() {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b1015);
-    this.scene.fog = new THREE.Fog(0x0b1015, 24, 46);
+    this.scene.fog = new THREE.Fog(0x0b1015, 55, 110);
 
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(40, w / h, 0.5, 100);
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 140);
     this._updateCameraForAspect(w / h);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -72,10 +72,19 @@ export class DiceEngine {
   }
 
   _updateCameraForAspect(aspect) {
-    // 适配窄屏自动拉高相机，确保整个骰盘完整可见
-    const distanceScale = aspect < 1.1 ? 1.38 / Math.max(aspect, 0.65) : 1.0;
-    this.camera.position.set(0, 17.5 * distanceScale, 11.2 * distanceScale);
-    this.camera.lookAt(0, 0, 0.6);
+    // 竖屏手机自适应视野：放宽 FOV 并保持清晰明亮的俯视距离
+    if (aspect < 0.85) {
+      this.camera.fov = 52;
+      const scale = Math.min(1.55, 1.02 / Math.max(aspect, 0.45));
+      this.camera.position.set(0, 19.5 * scale, 9.2 * scale);
+      this.camera.lookAt(0, 0, 0.8);
+    } else {
+      this.camera.fov = 40;
+      const distanceScale = aspect < 1.1 ? 1.28 / Math.max(aspect, 0.85) : 1.0;
+      this.camera.position.set(0, 17.5 * distanceScale, 11.2 * distanceScale);
+      this.camera.lookAt(0, 0, 0.6);
+    }
+    this.camera.updateProjectionMatrix();
   }
 
   _initPhysics() {
