@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Arcane Dice — 3D 跑团投骰台</title>
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
   <script type="importmap">
     {
       "imports": {
@@ -52,6 +52,11 @@
           <button class="theme-dot" data-theme="ivory" title="羊皮象牙"></button>
         </div>
 
+        <button id="btn-kp-panel" class="icon-btn kp-only-btn hidden" title="KP 主持人控制台" aria-expanded="false">
+          <span>👑</span>
+          <span class="btn-label">KP台</span>
+        </button>
+
         <button id="btn-sound" class="icon-btn" title="音效开关" aria-pressed="true">
           <span id="sound-icon">🔊</span>
           <span class="btn-label">音效</span>
@@ -67,6 +72,22 @@
 
     <!-- 在线成员实时状态条 -->
     <div id="player-strip" class="player-strip" aria-label="房间成员实时状态"></div>
+
+    <!-- KP 点名检定召集横幅 -->
+    <div id="prompt-banner" class="prompt-banner glass-panel hidden" aria-live="polite">
+      <div class="prompt-info">
+        <span class="prompt-badge">📢 KP 检定</span>
+        <span id="prompt-title" class="prompt-title">理智检定</span>
+        <span id="prompt-expr" class="prompt-expr">1d10+1d100</span>
+      </div>
+      <div class="prompt-actions">
+        <button id="btn-accept-prompt" class="mini-action-btn accent" type="button">🎲 立即投掷</button>
+        <button id="btn-dismiss-prompt" class="text-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+    </div>
+
+    <!-- 桌台锁定提示 -->
+    <div id="lock-banner" class="lock-banner hidden">🔒 KP 已锁定桌面（当前仅 KP 可投掷）</div>
 
     <!-- 正在投掷实时横幅 -->
     <div id="rolling-banner" class="rolling-banner hidden" aria-live="polite">
@@ -206,6 +227,46 @@
     </div>
   </aside>
 
+  <!-- KP 专属控制台 -->
+  <aside id="kp-drawer" class="kp-drawer glass-panel closed" aria-label="KP 主持人控制台">
+    <div class="drawer-header">
+      <h2>👑 KP 控制台</h2>
+      <div class="drawer-actions">
+        <button id="btn-close-kp" class="text-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+    </div>
+    <div class="room-body">
+      <div class="room-section">
+        <div class="field-label">📢 发起全员检定（点击快捷项或自定义）</div>
+        <div class="kp-presets">
+          <button class="kp-preset-btn" type="button" data-title="理智检定 (SC)" data-expr="1d10+1d100">理智 SC</button>
+          <button class="kp-preset-btn" type="button" data-title="侦查检定" data-expr="1d10+1d100">侦查</button>
+          <button class="kp-preset-btn" type="button" data-title="聆听检定" data-expr="1d10+1d100">聆听</button>
+          <button class="kp-preset-btn" type="button" data-title="先攻检定" data-expr="1d20">先攻 d20</button>
+          <button class="kp-preset-btn" type="button" data-title="豁免检定" data-expr="1d20">豁免 d20</button>
+        </div>
+        <input id="kp-prompt-title" class="field-input" type="text" maxlength="24" placeholder="检定名称（如：心理学检定）" />
+        <div class="inline-row">
+          <input id="kp-prompt-expr" class="field-input mono" type="text" maxlength="40" value="1d10+1d100" placeholder="骰子表达式" />
+          <button id="btn-send-prompt" class="mini-action-btn accent" type="button">发送全员</button>
+        </div>
+      </div>
+
+      <div class="room-section">
+        <div class="field-label">🛡️ 桌面控场</div>
+        <div class="kp-controls">
+          <button id="btn-kp-lock" class="mini-action-btn" type="button">🔒 锁定桌面</button>
+          <button id="btn-kp-clear-table" class="mini-action-btn" type="button">🧹 清空全员桌面</button>
+          <button id="btn-kp-clear-history" class="mini-action-btn ghost" type="button">🗑 清空房间历史</button>
+        </div>
+      </div>
+
+      <div class="kp-tip">
+        👁️ <strong>KP 特权已激活</strong>：房间内其他玩家投出的暗骰会自动对你可见；你自己的暗骰仍仅自己可见。如需移交 KP，可在「房间」面板成员列表中点击「转让KP」。
+      </div>
+    </div>
+  </aside>
+
   <!-- 可折叠历史记录侧栏 -->
   <aside id="history-drawer" class="history-drawer glass-panel closed" aria-label="投掷历史">
     <div class="drawer-header">
@@ -223,6 +284,6 @@
   <!-- 轻提示 -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="./js/app.js?v=4"></script>
+  <script type="module" src="./js/app.js?v=5"></script>
 </body>
 </html>
