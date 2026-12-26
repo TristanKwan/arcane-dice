@@ -260,6 +260,162 @@ body {
   opacity: 0.6;
 }
 
+.kp-only-btn {
+  border-color: rgba(230, 195, 122, 0.48);
+  background: rgba(230, 195, 122, 0.16);
+  color: var(--gold-bright);
+}
+
+/* KP 检定召集条与锁桌提示 */
+.prompt-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border-color: rgba(230, 195, 122, 0.62);
+  max-width: min(94vw, 620px);
+  pointer-events: auto;
+}
+
+.prompt-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.prompt-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: #16120c;
+  white-space: nowrap;
+}
+
+.prompt-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.prompt-expr {
+  font-size: 12px;
+  font-family: "Consolas", "SFMono-Regular", monospace;
+  color: var(--gold-bright);
+}
+
+.prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.lock-banner {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(226, 92, 92, 0.22);
+  border: 1px solid rgba(226, 92, 92, 0.52);
+  color: #ffb0b0;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* KP 控制台抽屉 */
+.kp-drawer {
+  position: fixed;
+  top: 84px;
+  right: 16px;
+  width: min(340px, 90vw);
+  max-height: calc(100vh - 246px);
+  z-index: 16;
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 0.22s ease, opacity 0.22s ease;
+}
+
+.kp-drawer.closed {
+  transform: translateX(115%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.kp-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kp-preset-btn {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(230, 195, 122, 0.34);
+  background: rgba(230, 195, 122, 0.1);
+  color: var(--gold-bright);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kp-preset-btn:hover {
+  background: rgba(230, 195, 122, 0.24);
+}
+
+.kp-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.kp-controls .mini-action-btn {
+  flex: 1 1 120px;
+}
+
+.kp-controls .mini-action-btn.locked-active {
+  border-color: #e25c5c;
+  background: rgba(226, 92, 92, 0.26);
+  color: #ffb3b3;
+}
+
+.kp-tip {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(230, 195, 122, 0.08);
+  border: 1px solid rgba(230, 195, 122, 0.2);
+}
+
+.roster-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.transfer-kp-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(230, 195, 122, 0.45);
+  background: rgba(230, 195, 122, 0.14);
+  color: var(--gold-bright);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.transfer-kp-btn:hover {
+  background: rgba(230, 195, 122, 0.28);
+}
+
 .mini-badge {
   min-width: 18px;
   height: 18px;
@@ -1261,6 +1417,7 @@ body {
   }
 
   .room-drawer,
+  .kp-drawer,
   .history-drawer {
     left: 10px;
     right: 10px;
@@ -1268,6 +1425,12 @@ body {
     top: calc(108px + env(safe-area-inset-top, 0px));
     bottom: calc(150px + env(safe-area-inset-bottom, 0px));
     max-height: none;
+  }
+
+  .prompt-banner {
+    border-radius: 14px;
+    padding: 7px 10px;
+    width: 100%;
   }
 
   .toast {
