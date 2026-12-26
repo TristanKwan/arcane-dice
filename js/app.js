@@ -1,6 +1,6 @@
-import { DiceEngine } from './engine.js?v=3';
-import { soundEngine } from './sound.js?v=3';
-import { RoomClient } from './network.js?v=3';
+import { DiceEngine } from './engine.js?v=4';
+import { soundEngine } from './sound.js?v=4';
+import { RoomClient } from './network.js?v=4';
 
 const SUPPORTED_DICE = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'];
 
@@ -8,11 +8,14 @@ const state = {
   pool: { d4: 0, d6: 0, d8: 0, d10: 0, d12: 0, d20: 1, d100: 0 },
   modifier: 0,
   advMode: 'none', // 'none' | 'adv' | 'dis'
+  secretMode: false,
   history: [],
+  secretVault: new Map(), // rollId -> 本人真实暗骰记录（用于一键公开）
   customExprMode: false,
   activeRemoteRollId: null,
   rollingClientIds: new Set(),
-  lastRollByClient: new Map(), // clientId -> { total, expr }
+  rollingSecretIds: new Set(),
+  lastRollByClient: new Map(), // clientId -> { total, expr, isSecret }
 };
 
 const els = {
@@ -27,6 +30,7 @@ const els = {
   modValue: document.getElementById('mod-value'),
   btnAdv: document.getElementById('btn-adv'),
   btnDis: document.getElementById('btn-dis'),
+  btnSecret: document.getElementById('btn-secret'),
   btnClear: document.getElementById('btn-clear'),
   btnRoll: document.getElementById('btn-roll'),
   btnSound: document.getElementById('btn-sound'),
@@ -122,6 +126,10 @@ function syncUI() {
   els.modValue.textContent = state.modifier >= 0 ? `+${state.modifier}` : String(state.modifier);
   els.btnAdv.classList.toggle('active-adv', state.advMode === 'adv');
   els.btnDis.classList.toggle('active-dis', state.advMode === 'dis');
+  els.btnSecret.classList.toggle('active-secret', state.secretMode);
+  els.btnRoll.classList.toggle('secret-mode', state.secretMode);
+  const rollLabel = els.btnRoll.querySelector('span');
+  if (rollLabel) rollLabel.textContent = state.secretMode ? '🔒 暗骰' : '投掷';
 
   if (!state.customExprMode) {
     els.exprInput.value = buildExprFromState() || '1d20';
@@ -202,15 +210,19 @@ function buildDiceRequests(parsed) {
   return diceRequests;
 }
 
-function showRollingIndicator(clientId, playerName, playerColor, expr) {
+function showRollingIndicator(clientId, playerName, playerColor, expr, isSecret = false) {
   if (clientId) {
     state.rollingClientIds.add(clientId);
+    if (isSecret) state.rollingSecretIds.add(clientId);
+    else state.rollingSecretIds.delete(clientId);
     renderPlayerStrip(roomClient.roster);
   }
-  const color = playerColor || '#e6c37a';
+  const color = isSecret ? '#b78bfa' : (playerColor || '#e6c37a');
   els.rollingBanner.style.setProperty('--player-color', color);
   els.rollingDot.style.background = color;
-  els.rollingText.textContent = `${playerName || '冒险者'} 正在投掷 ${expr} ...`;
+  els.rollingText.textContent = isSecret
+    ? `🔒 ${playerName || '冒险者'} 正在进行一次暗骰 ...`
+    : `${playerName || '冒险者'} 正在投掷 ${expr} ...`;
   els.rollingBanner.classList.remove('hidden');
   els.resultBanner.classList.add('hidden');
 }
@@ -218,6 +230,7 @@ function showRollingIndicator(clientId, playerName, playerColor, expr) {
 function clearRollingIndicator(clientId) {
   if (clientId) {
     state.rollingClientIds.delete(clientId);
+    state.rollingSecretIds.delete(clientId);
     renderPlayerStrip(roomClient.roster);
   }
   if (state.rollingClientIds.size === 0) {
@@ -237,6 +250,7 @@ function executeRoll(exprOverride = null, throwVector = null, broadcast = true) 
 
   const diceRequests = buildDiceRequests(parsed);
   const rollId = `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const isSecret = state.secretMode;
   state.activeRemoteRollId = null;
 
   els.btnRoll.disabled = true;
@@ -244,21 +258,22 @@ function executeRoll(exprOverride = null, throwVector = null, broadcast = true) 
     roomClient.profile.clientId,
     roomClient.profile.name,
     roomClient.profile.color,
-    parsed.expr
+    parsed.expr,
+    isSecret
   );
 
   const initialStates = engine.roll(diceRequests, throwVector, (rawResults) => {
     els.btnRoll.disabled = false;
     clearRollingIndicator(roomClient.profile.clientId);
-    handleLocalRollResult(rollId, parsed, rawResults, broadcast);
+    handleLocalRollResult(rollId, parsed, rawResults, broadcast, isSecret);
   });
 
   if (broadcast) {
-    roomClient.broadcastRollStart(rollId, parsed.expr, throwVector, initialStates);
+    roomClient.broadcastRollStart(rollId, parsed.expr, throwVector, initialStates, isSecret);
   }
 }
 
-function handleLocalRollResult(rollId, parsed, rawResults, broadcast) {
+function handleLocalRollResult(rollId, parsed, rawResults, broadcast, isSecret = false) {
   let grandTotal = parsed.modifier;
   const breakdownItems = [];
   let critState = 'none';
@@ -324,7 +339,7 @@ function handleLocalRollResult(rollId, parsed, rawResults, broadcast) {
 
   const timeStr = new Date().toTimeString().slice(0, 8);
   const finalTransforms = rawResults.map((r) => r.finalTransform).filter(Boolean);
-  const record = {
+  const fullRecord = {
     rollId,
     clientId: roomClient.profile.clientId,
     playerName: roomClient.profile.name,
@@ -335,21 +350,46 @@ function handleLocalRollResult(rollId, parsed, rawResults, broadcast) {
     critState,
     timeStr,
     finalTransforms,
+    isSecret,
+    isSecretOwner: isSecret,
   };
 
-  presentRollRecord(record);
+  if (isSecret) {
+    state.secretVault.set(rollId, fullRecord);
+  }
+
+  presentRollRecord(fullRecord);
 
   if (broadcast) {
-    roomClient.broadcastRollResult(record);
+    if (isSecret) {
+      // 协议级保密：只广播暗骰事件，绝不发送真实点数、表达式或 3D 姿态
+      roomClient.broadcastRollResult({
+        rollId,
+        clientId: roomClient.profile.clientId,
+        playerName: roomClient.profile.name,
+        playerColor: roomClient.profile.color,
+        expr: '暗骰',
+        total: '?',
+        items: [],
+        critState: 'none',
+        timeStr,
+        isSecret: true,
+      });
+    } else {
+      roomClient.broadcastRollResult(fullRecord);
+    }
   }
 }
 
 function presentRollRecord(record) {
   if (record.clientId) {
     state.rollingClientIds.delete(record.clientId);
+    state.rollingSecretIds.delete(record.clientId);
     state.lastRollByClient.set(record.clientId, {
       total: record.total,
       expr: record.expr,
+      isSecret: Boolean(record.isSecret),
+      isSecretOwner: Boolean(record.isSecretOwner),
     });
     renderPlayerStrip(roomClient.roster);
   }
@@ -357,24 +397,39 @@ function presentRollRecord(record) {
   renderResultBanner(record);
   pushHistory(record);
 
-  if (record.critState === 'success') soundEngine.playCritSuccess();
-  else if (record.critState === 'fail') soundEngine.playCritFail();
+  if (!record.isSecret || record.isSecretOwner) {
+    if (record.critState === 'success') soundEngine.playCritSuccess();
+    else if (record.critState === 'fail') soundEngine.playCritFail();
+  }
 }
 
 function renderResultBanner(record) {
-  const pColor = record.playerColor || '#e6c37a';
+  const pColor = record.isSecret ? '#b78bfa' : (record.playerColor || '#e6c37a');
   els.resultCard.style.setProperty('--player-color', pColor);
-  els.resultCard.classList.remove('crit-success', 'crit-fail');
+  els.resultCard.classList.remove('crit-success', 'crit-fail', 'secret-roll');
   els.resultTag.className = 'result-tag hidden';
 
   if (record.playerName) {
-    els.resultPlayer.innerHTML = `<span class="player-dot" style="background:${escapeHtml(pColor)}"></span><span>${escapeHtml(record.playerName)} 掷出了</span>`;
+    const actionText = record.wasSecret
+      ? '公开了暗骰'
+      : record.isSecret
+        ? '进行了暗骰'
+        : '掷出了';
+    els.resultPlayer.innerHTML = `<span class="player-dot" style="background:${escapeHtml(record.playerColor || '#e6c37a')}"></span><span>${escapeHtml(record.playerName)} ${actionText}</span>`;
     els.resultPlayer.classList.remove('hidden');
   } else {
     els.resultPlayer.classList.add('hidden');
   }
 
-  if (record.critState === 'success') {
+  if (record.isSecret) {
+    els.resultCard.classList.add('secret-roll');
+    els.resultTag.textContent = record.isSecretOwner ? '🔒 暗骰 · 仅自己可见' : '🔒 暗骰 · 结果已隐藏';
+    els.resultTag.className = 'result-tag secret';
+  } else if (record.wasSecret) {
+    els.resultCard.classList.add('secret-roll');
+    els.resultTag.textContent = '🔓 已揭晓暗骰结果';
+    els.resultTag.className = 'result-tag secret';
+  } else if (record.critState === 'success') {
     els.resultCard.classList.add('crit-success');
     els.resultTag.textContent = '★ 大成功 · NAT 20 ★';
     els.resultTag.className = 'result-tag success';
@@ -384,37 +439,58 @@ function renderResultBanner(record) {
     els.resultTag.className = 'result-tag fail';
   }
 
-  els.resultExpr.textContent = record.expr;
-  els.resultTotal.textContent = String(record.total);
+  els.resultExpr.textContent = record.isSecret && !record.isSecretOwner ? '暗骰' : record.expr;
+  els.resultTotal.textContent = record.isSecret && !record.isSecretOwner ? '???' : String(record.total);
   els.resultBreakdown.innerHTML = '';
 
-  for (const item of record.items || []) {
+  if (record.isSecret && !record.isSecretOwner) {
     const chip = document.createElement('span');
     chip.className = 'die-chip';
-    if (item.dropped) chip.classList.add('dropped');
-    else if (item.isMax) chip.classList.add('nat-max');
-    else if (item.isMin) chip.classList.add('nat-min');
-    chip.textContent = item.label;
+    chip.textContent = '仅投掷者可见';
     els.resultBreakdown.appendChild(chip);
+  } else {
+    for (const item of record.items || []) {
+      const chip = document.createElement('span');
+      chip.className = 'die-chip';
+      if (item.dropped) chip.classList.add('dropped');
+      else if (item.isMax) chip.classList.add('nat-max');
+      else if (item.isMin) chip.classList.add('nat-min');
+      chip.textContent = item.label;
+      els.resultBreakdown.appendChild(chip);
+    }
   }
 
   els.resultBanner.classList.remove('hidden');
 }
 
 function pushHistory(record) {
-  const summary = (record.items || [])
-    .map((i) => (i.dropped ? `(${i.label})` : i.label))
-    .join(' · ');
+  const isHiddenRemote = Boolean(record.isSecret && !record.isSecretOwner);
+  const summary = isHiddenRemote
+    ? '暗骰结果仅投掷者可见'
+    : (record.items || [])
+        .map((i) => (i.dropped ? `(${i.label})` : i.label))
+        .join(' · ');
 
-  state.history.unshift({
-    expr: record.expr,
-    total: record.total,
+  const entry = {
+    rollId: record.rollId || '',
+    expr: isHiddenRemote ? '暗骰' : record.expr,
+    total: isHiddenRemote ? '???' : record.total,
     summary,
     timeStr: record.timeStr || new Date().toTimeString().slice(0, 8),
     playerName: record.playerName || '',
     playerColor: record.playerColor || '#e6c37a',
-  });
-  if (state.history.length > 30) state.history.pop();
+    isSecret: Boolean(record.isSecret),
+    isSecretOwner: Boolean(record.isSecretOwner),
+    wasSecret: Boolean(record.wasSecret),
+  };
+
+  const existingIdx = entry.rollId ? state.history.findIndex((h) => h.rollId === entry.rollId) : -1;
+  if (existingIdx >= 0) {
+    state.history[existingIdx] = entry;
+  } else {
+    state.history.unshift(entry);
+    if (state.history.length > 30) state.history.pop();
+  }
   renderHistory();
 }
 
@@ -431,13 +507,22 @@ function renderHistory() {
   for (const rec of state.history) {
     const li = document.createElement('li');
     li.className = 'history-item';
-    li.style.setProperty('--player-color', rec.playerColor || '#e6c37a');
-    li.title = '点击重新投掷该表达式';
+    li.style.setProperty('--player-color', rec.isSecret ? '#b78bfa' : (rec.playerColor || '#e6c37a'));
+    const canReroll = !(rec.isSecret && !rec.isSecretOwner);
+    li.title = canReroll ? '点击重新投掷该表达式' : '暗骰结果已隐藏';
+
+    const secretBadge = rec.isSecret
+      ? '<span class="history-secret-badge">🔒 暗骰</span>'
+      : rec.wasSecret
+        ? '<span class="history-secret-badge">🔓 已公开</span>'
+        : '';
+
     li.innerHTML = `
       <div class="history-player">
         <span class="history-player-name">
           <span class="player-dot" style="background:${escapeHtml(rec.playerColor || '#e6c37a')}"></span>
           <span>${escapeHtml(rec.playerName || '冒险者')}</span>
+          ${secretBadge}
         </span>
         <span class="history-time">${escapeHtml(rec.timeStr)}</span>
       </div>
@@ -449,12 +534,33 @@ function renderHistory() {
         <span>${escapeHtml(rec.summary)}</span>
       </div>
     `;
-    li.addEventListener('click', () => {
-      els.exprInput.value = rec.expr;
-      state.customExprMode = true;
-      syncUI();
-      executeRoll(rec.expr);
-    });
+
+    if (rec.isSecret && rec.isSecretOwner && rec.rollId && state.secretVault.has(rec.rollId)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'reveal-btn';
+      btn.textContent = '🔓 公开给全房间';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const saved = state.secretVault.get(rec.rollId);
+        if (!saved) return;
+        const revealed = { ...saved, isSecret: false, isSecretOwner: false, wasSecret: true };
+        state.secretVault.delete(rec.rollId);
+        roomClient.broadcastRevealSecret(revealed);
+        presentRollRecord(revealed);
+        showToast('已向全房间公开该次暗骰结果！');
+      });
+      li.appendChild(btn);
+    }
+
+    if (canReroll) {
+      li.addEventListener('click', () => {
+        els.exprInput.value = rec.expr;
+        state.customExprMode = true;
+        syncUI();
+        executeRoll(rec.expr);
+      });
+    }
     els.historyList.appendChild(li);
   }
 }
@@ -475,9 +581,18 @@ function renderPlayerStrip(roster) {
 
     let statusHtml = '';
     if (isRolling) {
-      statusHtml = '<span class="player-chip-status">🎲 投掷中</span>';
+      const isSecretRoll = state.rollingSecretIds.has(member.clientId);
+      statusHtml = isSecretRoll
+        ? '<span class="player-chip-status">🔒 暗骰中</span>'
+        : '<span class="player-chip-status">🎲 投掷中</span>';
     } else if (last) {
-      statusHtml = `<span class="player-chip-status">${escapeHtml(last.expr)}=${escapeHtml(last.total)}</span>`;
+      if (last.isSecret && !last.isSecretOwner) {
+        statusHtml = '<span class="player-chip-status">🔒 暗骰</span>';
+      } else if (last.isSecret && last.isSecretOwner) {
+        statusHtml = `<span class="player-chip-status">🔒 ${escapeHtml(last.expr)}=${escapeHtml(last.total)}</span>`;
+      } else {
+        statusHtml = `<span class="player-chip-status">${escapeHtml(last.expr)}=${escapeHtml(last.total)}</span>`;
+      }
     }
 
     chip.innerHTML = `
@@ -532,12 +647,18 @@ const roomClient = new RoomClient({
     // 载入房间已有历史
     if (Array.isArray(data.history) && data.history.length > 0) {
       state.history = data.history.map((r) => ({
-        expr: r.expr,
-        total: r.total,
-        summary: (r.items || []).map((i) => (i.dropped ? `(${i.label})` : i.label)).join(' · '),
+        rollId: r.rollId || '',
+        expr: r.isSecret ? '暗骰' : r.expr,
+        total: r.isSecret ? '???' : r.total,
+        summary: r.isSecret
+          ? '暗骰结果仅投掷者可见'
+          : (r.items || []).map((i) => (i.dropped ? `(${i.label})` : i.label)).join(' · '),
         timeStr: r.timeStr || '',
         playerName: r.playerName || '',
         playerColor: r.playerColor || '#e6c37a',
+        isSecret: Boolean(r.isSecret),
+        isSecretOwner: false,
+        wasSecret: Boolean(r.wasSecret),
       }));
       renderHistory();
     }
@@ -549,7 +670,12 @@ const roomClient = new RoomClient({
     if (data?.text) showToast(data.text);
   },
   onRemoteRollStart(data) {
-    if (!data?.expr) return;
+    if (!data) return;
+    if (data.isSecret) {
+      showRollingIndicator(data.clientId, data.playerName, data.playerColor, '', true);
+      return;
+    }
+    if (!data.expr) return;
     let parsed;
     try {
       parsed = parseRollExpression(data.expr);
@@ -557,12 +683,23 @@ const roomClient = new RoomClient({
       return;
     }
     state.activeRemoteRollId = data.rollId || null;
-    showRollingIndicator(data.clientId, data.playerName, data.playerColor, data.expr);
+    showRollingIndicator(data.clientId, data.playerName, data.playerColor, data.expr, false);
     const diceRequests = buildDiceRequests(parsed);
     // 用发起者相同的初始物理参数同步起抛
     engine.roll(diceRequests, data.throwVector || null, null, data.initialStates || null);
   },
   onRemoteRollResult(record) {
+    if (!record) return;
+    if (!record.isSecret && Array.isArray(record.finalTransforms) && record.finalTransforms.length) {
+      let fallbackReqs = null;
+      try {
+        fallbackReqs = buildDiceRequests(parseRollExpression(record.expr));
+      } catch {}
+      engine.syncFinalTransforms(record.finalTransforms, fallbackReqs);
+    }
+    presentRollRecord(record);
+  },
+  onSecretRevealed(record) {
     if (!record) return;
     if (Array.isArray(record.finalTransforms) && record.finalTransforms.length) {
       let fallbackReqs = null;
@@ -572,6 +709,7 @@ const roomClient = new RoomClient({
       engine.syncFinalTransforms(record.finalTransforms, fallbackReqs);
     }
     presentRollRecord(record);
+    showToast(`🔓 ${record.playerName} 公开了暗骰结果：${record.total}`);
   },
 });
 
@@ -710,6 +848,12 @@ els.btnDis.addEventListener('click', () => {
   state.customExprMode = false;
   state.advMode = state.advMode === 'dis' ? 'none' : 'dis';
   syncUI();
+});
+
+els.btnSecret.addEventListener('click', () => {
+  state.secretMode = !state.secretMode;
+  syncUI();
+  showToast(state.secretMode ? '🔒 已开启暗骰模式（仅自己可见真实点数）' : '已切回明骰模式');
 });
 
 els.exprInput.addEventListener('input', () => {
