@@ -1,6 +1,6 @@
-import { DiceEngine } from './engine.js?v=5';
-import { soundEngine } from './sound.js?v=5';
-import { RoomClient } from './network.js?v=5';
+import { DiceEngine } from './engine.js?v=6';
+import { soundEngine } from './sound.js?v=6';
+import { RoomClient } from './network.js?v=6';
 
 const SUPPORTED_DICE = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', 'd100'];
 
@@ -69,6 +69,7 @@ const els = {
   playerColorPicker: document.getElementById('player-color-picker'),
   roomIdInput: document.getElementById('room-id-input'),
   btnJoinRoom: document.getElementById('btn-join-room'),
+  btnReconnectRoom: document.getElementById('btn-reconnect-room'),
   btnNewRoom: document.getElementById('btn-new-room'),
   inviteUrlInput: document.getElementById('invite-url-input'),
   btnCopyInvite: document.getElementById('btn-copy-invite'),
@@ -869,6 +870,11 @@ els.btnJoinRoom.addEventListener('click', () => {
   renderHistory();
   roomClient.connect(target);
   showToast(`已切换至房间 ${roomClient.roomId}`);
+});
+
+els.btnReconnectRoom.addEventListener('click', () => {
+  roomClient.connect(roomClient.roomId);
+  showToast(`正在重连房间 ${roomClient.roomId} ...`);
 });
 
 els.roomIdInput.addEventListener('keydown', (e) => {
