@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Arcane Dice — 3D 跑团投骰台</title>
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
   <script type="importmap">
     {
       "imports": {
@@ -148,9 +148,10 @@
         <button id="mod-plus" class="step-btn" type="button">+</button>
       </div>
 
-      <div class="adv-group" role="group" aria-label="优势与劣势">
+      <div class="adv-group" role="group" aria-label="优势、劣势与暗骰">
         <button id="btn-adv" class="mode-btn" type="button" title="优势 (2d20 取高)">优势</button>
         <button id="btn-dis" class="mode-btn" type="button" title="劣势 (2d20 取低)">劣势</button>
+        <button id="btn-secret" class="mode-btn" type="button" title="暗骰：仅自己可见真实点数，其他人只看到已暗骰">🔒 暗骰</button>
       </div>
 
       <div class="action-group">
@@ -222,6 +223,6 @@
   <!-- 轻提示 -->
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script type="module" src="./js/app.js?v=3"></script>
+  <script type="module" src="./js/app.js?v=4"></script>
 </body>
 </html>
