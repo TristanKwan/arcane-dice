@@ -26,64 +26,67 @@
     </svg>
   </div>
 
-  <!-- 顶部栏 -->
-  <header class="top-bar glass-panel">
-    <div class="brand">
-      <span class="brand-emblem" aria-hidden="true">⬡</span>
-      <div>
-        <h1>Arcane Dice</h1>
-        <p class="subtitle">3D 跑团物理投骰台 · 拖拽桌面可甩出骰子</p>
-      </div>
-    </div>
-
-    <div class="top-actions">
-      <button id="btn-room" class="room-pill" title="多人联机房间设置与邀请" aria-expanded="false">
-        <span id="room-status-dot" class="status-dot offline"></span>
-        <span id="room-label">房间 LOBBY</span>
-        <span id="room-online-count" class="room-count">1人</span>
-      </button>
-
-      <div class="theme-picker" role="group" aria-label="骰子材质主题">
-        <button class="theme-dot active" data-theme="obsidian" title="黑曜石金"></button>
-        <button class="theme-dot" data-theme="mithril" title="秘银蓝晶"></button>
-        <button class="theme-dot" data-theme="crimson" title="绯红龙血"></button>
-        <button class="theme-dot" data-theme="ivory" title="羊皮象牙"></button>
+  <!-- 顶部 HUD 统一流式容器（防止任何屏幕下重叠） -->
+  <div class="top-hud">
+    <!-- 顶部栏 -->
+    <header class="top-bar glass-panel">
+      <div class="brand">
+        <span class="brand-emblem" aria-hidden="true">⬡</span>
+        <div>
+          <h1>Arcane Dice</h1>
+          <p class="subtitle">3D 跑团物理投骰台 · 拖拽桌面可甩出骰子</p>
+        </div>
       </div>
 
-      <button id="btn-sound" class="icon-btn" title="音效开关" aria-pressed="true">
-        <span id="sound-icon">🔊</span>
-        <span class="btn-label">音效</span>
-      </button>
+      <div class="top-actions">
+        <button id="btn-room" class="room-pill" title="多人联机房间设置与邀请" aria-expanded="false">
+          <span id="room-status-dot" class="status-dot offline"></span>
+          <span id="room-label">房间 LOBBY</span>
+          <span id="room-online-count" class="room-count">1人</span>
+        </button>
 
-      <button id="btn-history" class="icon-btn" title="投掷记录" aria-expanded="false">
-        <span>📜</span>
-        <span class="btn-label">记录</span>
-        <span id="history-count" class="mini-badge hidden">0</span>
-      </button>
+        <div class="theme-picker" role="group" aria-label="骰子材质主题">
+          <button class="theme-dot active" data-theme="obsidian" title="黑曜石金"></button>
+          <button class="theme-dot" data-theme="mithril" title="秘银蓝晶"></button>
+          <button class="theme-dot" data-theme="crimson" title="绯红龙血"></button>
+          <button class="theme-dot" data-theme="ivory" title="羊皮象牙"></button>
+        </div>
+
+        <button id="btn-sound" class="icon-btn" title="音效开关" aria-pressed="true">
+          <span id="sound-icon">🔊</span>
+          <span class="btn-label">音效</span>
+        </button>
+
+        <button id="btn-history" class="icon-btn" title="投掷记录" aria-expanded="false">
+          <span>📜</span>
+          <span class="btn-label">记录</span>
+          <span id="history-count" class="mini-badge hidden">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 在线成员实时状态条 -->
+    <div id="player-strip" class="player-strip" aria-label="房间成员实时状态"></div>
+
+    <!-- 正在投掷实时横幅 -->
+    <div id="rolling-banner" class="rolling-banner hidden" aria-live="polite">
+      <span id="rolling-dot" class="player-dot"></span>
+      <span id="rolling-text">正在投掷...</span>
     </div>
-  </header>
 
-  <!-- 在线成员实时状态条 -->
-  <div id="player-strip" class="player-strip" aria-label="房间成员实时状态"></div>
-
-  <!-- 正在投掷实时横幅 -->
-  <div id="rolling-banner" class="rolling-banner hidden" aria-live="polite">
-    <span id="rolling-dot" class="player-dot"></span>
-    <span id="rolling-text">正在投掷...</span>
+    <!-- 结果展示浮层 -->
+    <section id="result-banner" class="result-banner hidden" aria-live="polite">
+      <div class="result-card glass-panel">
+        <div id="result-player" class="result-player hidden"></div>
+        <div id="result-tag" class="result-tag hidden"></div>
+        <div class="result-main">
+          <span id="result-expr" class="result-expr">1d20</span>
+          <span id="result-total" class="result-total">20</span>
+        </div>
+        <div id="result-breakdown" class="result-breakdown"></div>
+      </div>
+    </section>
   </div>
-
-  <!-- 结果展示浮层 -->
-  <section id="result-banner" class="result-banner hidden" aria-live="polite">
-    <div class="result-card glass-panel">
-      <div id="result-player" class="result-player hidden"></div>
-      <div id="result-tag" class="result-tag hidden"></div>
-      <div class="result-main">
-        <span id="result-expr" class="result-expr">1d20</span>
-        <span id="result-total" class="result-total">20</span>
-      </div>
-      <div id="result-breakdown" class="result-breakdown"></div>
-    </div>
-  </section>
 
   <!-- 底部控制台 -->
   <footer class="control-dock glass-panel">
